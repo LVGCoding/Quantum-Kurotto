@@ -1,0 +1,1029 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Viewer</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        font-family: system-ui, sans-serif;
+        background: #1e1e24;
+        color: #e6e6e6;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+
+      #toolbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        background: #2a2a33;
+        border-bottom: 1px solid #3a3a45;
+      }
+      #toolbar button {
+        padding: 6px 12px;
+        border: 1px solid #4a4a58;
+        border-radius: 4px;
+        background: #34343f;
+        color: inherit;
+        cursor: pointer;
+        font: inherit;
+      }
+      #toolbar button:hover {
+        background: #40404d;
+      }
+      #toolbar button.active {
+        background: #3d5a8a;
+        border-color: #8ab4ff;
+      }
+      #toolbar .sep {
+        width: 1px;
+        height: 24px;
+        background: #3a3a45;
+      }
+      #hint {
+        font-size: 0.85em;
+        color: #8ab4ff;
+      }
+      #message {
+        font-size: 0.85em;
+        color: #f08a8a;
+      }
+      #status {
+        margin-left: auto;
+        font-size: 0.85em;
+        color: #9a9aa8;
+      }
+
+      #canvas {
+        position: relative;
+        flex: 1;
+        overflow: hidden;
+        background-image: radial-gradient(#33333d 1px, transparent 1px);
+        background-size: 20px 20px;
+      }
+      #canvas.edge-mode .node {
+        cursor: crosshair;
+      }
+
+      #edges {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+      #edges line.edge {
+        stroke: #6f8fc4;
+        stroke-width: 2;
+      }
+      #edges line.edge.crossing {
+        stroke: #e06c6c;
+      }
+      #edges line.hit {
+        stroke: transparent;
+        stroke-width: 12;
+        pointer-events: stroke;
+        cursor: context-menu;
+      }
+      #edges line.hit:hover + line.edge,
+      #edges g:hover line.edge {
+        stroke: #8ab4ff;
+      }
+      #edges line.preview {
+        stroke: #8ab4ff;
+        stroke-width: 2;
+        stroke-dasharray: 6 4;
+      }
+
+      .node {
+        position: absolute;
+        padding: 8px 8px;
+        background: #2f3a4f;
+        border: 1px solid #4b6a9b;
+        border-radius: 6px;
+        cursor: move;
+        transform: translate(-50%, -50%); /* x, y is the centre */
+        user-select: none;
+      }
+      .node.selected {
+        border-color: #8ab4ff;
+        box-shadow: 0 0 0 2px #8ab4ff55;
+      }
+      .node.edge-source {
+        border-color: #f0b35a;
+        box-shadow: 0 0 0 2px #f0b35a55;
+      }
+      .node .label {
+        outline: none;
+      }
+
+      #context-menu {
+        position: fixed;
+        z-index: 10;
+        min-width: 160px;
+        padding: 4px 0;
+        background: #2a2a33;
+        border: 1px solid #4a4a58;
+        border-radius: 6px;
+        box-shadow: 0 4px 16px #0008;
+      }
+      #context-menu[hidden] {
+        display: none;
+      }
+      #context-menu button {
+        display: block;
+        width: 100%;
+        padding: 6px 14px;
+        border: none;
+        background: none;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+      #context-menu button:hover {
+        background: #3d5a8a;
+      }
+      #context-menu button.danger:hover {
+        background: #8a3d3d;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="toolbar">
+      <button id="btn-load">Load</button>
+      <button id="btn-save">Save</button>
+      <div class="sep"></div>
+      <button id="btn-new-grid" title="Start a classical Kurotto grid">
+        New Grid
+      </button>
+      <button id="btn-add-node">Create Node</button>
+      <button id="btn-add-edge">Add Edge</button>
+      <div class="sep"></div>
+      <button id="btn-organize" title="Rearrange nodes so no edges cross">
+        Organize
+      </button>
+      <span id="hint"></span>
+      <span id="message"></span>
+      <span id="status"></span>
+      <input
+        type="file"
+        id="file-input"
+        accept=".txt,text/plain"
+        hidden
+      />
+    </div>
+    <div id="canvas">
+      <svg id="edges"></svg>
+    </div>
+    <div id="context-menu" hidden></div>
+
+    <script src="planar.js"></script>
+    <script>
+      // ---------- Types ----------
+
+      /**
+       * A node in the graph.
+       * @typedef {Object} GraphNode
+       * @property {number} id    Unique node id.
+       * @property {number} x     Centre x in canvas pixels.
+       * @property {number} y     Centre y in canvas pixels.
+       * @property {string} contents
+       * @property {string} quantumMetaData
+       */
+
+      /**
+       * An undirected edge between two nodes.
+       * @typedef {Object} GraphEdge
+       * @property {number} from Id of the first node.
+       * @property {number} to   Id of the second node.
+       */
+
+      /*
+       * Graph file format (read by Load, written by Save): one node per line,
+       * five colon-separated fields.
+       *
+       *   id:contents:connections:render info:quantum metadata
+       *   1:w:2,3:x-1,y-2: qubits used 1,2
+       *
+       * - id           integer node id
+       * - contents     "w", "b", "*" (empty) or an island number
+       * - connections  comma-separated ids of neighbouring nodes (may be empty)
+       * - render info  comma-separated key-value pairs: x-<number>,y-<number>
+       * - metadata     free text up to the end of the line (may contain ":"),
+       *                filled in by the solver
+       *
+       * Blank lines are ignored. Edges are undirected: listing 2 under node 1
+       * is enough, though Save lists every edge on both of its nodes.
+       */
+
+      /**
+       * A 2D point in canvas pixels.
+       * @typedef {Object} Point
+       * @property {number} x
+       * @property {number} y
+       */
+
+      /**
+       * An entry in the right-click context menu.
+       * @typedef {Object} MenuItem
+       * @property {string} label         Button text.
+       * @property {() => void} action    Called when the item is clicked.
+       * @property {boolean} [danger]     Styles the item as destructive.
+       */
+
+      // ---------- DOM ----------
+
+      const canvas = document.getElementById("canvas");
+      const edgesSvg = document.getElementById("edges");
+      const statusEl = document.getElementById("status");
+      const hintEl = document.getElementById("hint");
+      const messageEl = document.getElementById("message");
+      const fileInput = document.getElementById("file-input");
+      const menu = document.getElementById("context-menu");
+      const addEdgeBtn = document.getElementById("btn-add-edge");
+      const SVG_NS = "http://www.w3.org/2000/svg";
+
+      // ---------- State ----------
+
+      /** @type {GraphNode[]} */
+      let nodes = [];
+      /** @type {GraphEdge[]} */
+      let edges = [];
+      /** Id given to the next created node. @type {number} */
+      let nextId = 1;
+      /** Id of the selected node, or null. @type {number | null} */
+      let selectedId = null;
+      /** Name used when saving; set from the last loaded file. @type {string} */
+      let fileName = "graph.txt";
+
+      /** True while the user is picking two nodes to connect. @type {boolean} */
+      let edgeMode = false;
+      /** Id of the first node picked in edge mode, or null. @type {number | null} */
+      let edgeSource = null;
+      /** Last mouse position over the canvas, for the edge preview line. @type {Point} */
+      let mouse = { x: 0, y: 0 };
+
+      /** Rendered element for each node id. @type {Map<number, HTMLDivElement>} */
+      const nodeEls = new Map();
+
+      // ---------- Rendering ----------
+
+      /** Rebuilds all node elements and edges from state. */
+      function render() {
+        canvas.querySelectorAll(".node").forEach((el) => el.remove());
+        nodeEls.clear();
+
+        for (const node of nodes) {
+          const el = document.createElement("div");
+          el.className = "node";
+          el.classList.toggle("selected", node.id === selectedId);
+          el.classList.toggle("edge-source", node.id === edgeSource);
+          el.style.left = node.x + "px";
+          el.style.top = node.y + "px";
+
+          const label = document.createElement("div");
+          label.className = "label";
+          switch (node.contents) {
+            case "*":
+              el.style.backgroundColor = "grey";
+              break;
+            case "w":
+              el.style.backgroundColor = "white";
+              break;
+            case "b":
+              el.style.backgroundColor = "black";
+              break;
+            default:
+              el.style.backgroundColor = "grey";
+              label.innerText = node.contents;
+          }
+
+          label.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              label.blur();
+            }
+          });
+
+          el.appendChild(label);
+          el.addEventListener("mousedown", (e) => onNodeMouseDown(e, node, el));
+          el.addEventListener("contextmenu", (e) =>
+            showNodeMenu(e, node, label),
+          );
+          canvas.appendChild(el);
+          nodeEls.set(node.id, el);
+        }
+
+        renderEdges();
+        updateStatus();
+      }
+
+      /**
+       * Centre of a node's element in canvas pixels.
+       * @param {number} id
+       * @returns {Point | null} null if the node isn't rendered.
+       */
+      function nodeCenter(id) {
+        const el = nodeEls.get(id);
+        const node = nodes.find((n) => n.id === id);
+        if (!el || !node) return null;
+        return {
+          x: node.x,
+          y: node.y,
+        };
+      }
+
+      /**
+       * Creates an SVG line between two points.
+       * @param {Point} a
+       * @param {Point} b
+       * @param {string} cls CSS class for the line.
+       * @returns {SVGLineElement}
+       */
+      function makeLine(a, b, cls) {
+        const line = document.createElementNS(SVG_NS, "line");
+        line.setAttribute("x1", a.x);
+        line.setAttribute("y1", a.y);
+        line.setAttribute("x2", b.x);
+        line.setAttribute("y2", b.y);
+        line.setAttribute("class", cls);
+        return line;
+      }
+
+      /**
+       * Whether segments ab and cd cross at a point inside both.
+       * @param {Point} a @param {Point} b @param {Point} c @param {Point} d
+       * @returns {boolean}
+       */
+      function segmentsCross(a, b, c, d) {
+        const orient = (p, q, r) =>
+          Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+        return (
+          orient(a, b, c) * orient(a, b, d) < 0 &&
+          orient(c, d, a) * orient(c, d, b) < 0
+        );
+      }
+
+      /**
+       * Finds the edges that cross another edge in the current drawing.
+       * @param {Map<GraphEdge, [Point, Point]>} segs each edge's endpoints
+       * @returns {{ crossed: Set<GraphEdge>, count: number }}
+       */
+      function findCrossings(segs) {
+        const list = [...segs];
+        const crossed = new Set();
+        let count = 0;
+        for (let i = 0; i < list.length; i++) {
+          const [e1, [a, b]] = list[i];
+          for (let j = i + 1; j < list.length; j++) {
+            const [e2, [c, d]] = list[j];
+            const sharesNode =
+              e1.from === e2.from || e1.from === e2.to ||
+              e1.to === e2.from || e1.to === e2.to;
+            if (!sharesNode && segmentsCross(a, b, c, d)) {
+              crossed.add(e1);
+              crossed.add(e2);
+              count++;
+            }
+          }
+        }
+        return { crossed, count };
+      }
+
+      /** Number of edge crossings in the current drawing. @type {number} */
+      let crossingCount = 0;
+
+      /** Redraws every edge, plus the preview line while picking an edge. */
+      function renderEdges() {
+        edgesSvg.innerHTML = "";
+        /** @type {Map<GraphEdge, [Point, Point]>} */
+        const segs = new Map();
+        for (const edge of edges) {
+          const a = nodeCenter(edge.from),
+            b = nodeCenter(edge.to);
+          if (a && b) segs.set(edge, [a, b]);
+        }
+        const { crossed, count } = findCrossings(segs);
+        for (const [edge, [a, b]] of segs) {
+          const g = document.createElementNS(SVG_NS, "g");
+          const hit = makeLine(a, b, "hit");
+          hit.addEventListener("contextmenu", (e) => showEdgeMenu(e, edge));
+          g.appendChild(hit);
+          g.appendChild(
+            makeLine(a, b, crossed.has(edge) ? "edge crossing" : "edge"),
+          );
+          edgesSvg.appendChild(g);
+        }
+        if (edgeMode && edgeSource !== null) {
+          const a = nodeCenter(edgeSource);
+          if (a) edgesSvg.appendChild(makeLine(a, mouse, "preview"));
+        }
+        if (count !== crossingCount) {
+          crossingCount = count;
+          updateStatus();
+        }
+      }
+
+      /** Updates the toolbar's file name, node/edge counts and crossings. */
+      function updateStatus() {
+        const n = nodes.length,
+          e = edges.length;
+        const crossings = crossingCount
+          ? ` — ${crossingCount} crossing${crossingCount === 1 ? "" : "s"} (use Organize)`
+          : "";
+        statusEl.textContent = `${fileName} — ${n} node${n === 1 ? "" : "s"}, ${e} edge${e === 1 ? "" : "s"}${crossings}`;
+      }
+
+      /** Timer that clears the error message. @type {number | undefined} */
+      let messageTimer;
+
+      /**
+       * Shows a short-lived error message in the toolbar.
+       * @param {string} text
+       */
+      function showMessage(text) {
+        messageEl.textContent = text;
+        clearTimeout(messageTimer);
+        messageTimer = setTimeout(() => (messageEl.textContent = ""), 4000);
+      }
+
+      // ---------- Planarity ----------
+
+      /**
+       * Whether a graph is planar.
+       * @param {GraphNode[]} nodeList
+       * @param {GraphEdge[]} edgeList
+       * @returns {boolean}
+       */
+      function graphIsPlanar(nodeList, edgeList) {
+        return Planar.isPlanar(
+          nodeList.map((n) => n.id),
+          edgeList.map((e) => [e.from, e.to]),
+        );
+      }
+
+      /** Moves every node so that no two edges cross, filling the canvas. */
+      function organize() {
+        if (!nodes.length) return;
+        // Leave room for the node boxes around the edge of the canvas.
+        let maxW = 0,
+          maxH = 0;
+        nodeEls.forEach((el) => {
+          maxW = Math.max(maxW, el.offsetWidth);
+          maxH = Math.max(maxH, el.offsetHeight);
+        });
+        const padX = 24 + maxW / 2,
+          padY = 24 + maxH / 2;
+        const w = Math.max(canvas.clientWidth - 2 * padX, 100);
+        const h = Math.max(canvas.clientHeight - 2 * padY, 100);
+
+        const layout = Planar.planarLayout(
+          nodes.map((n) => n.id),
+          edges.map((e) => [e.from, e.to]),
+          { aspect: w / h },
+        );
+        if (!layout) {
+          showMessage("Graph is not planar, so it can't be organized.");
+          return;
+        }
+        for (const node of nodes) {
+          const p = layout.get(node.id);
+          const cx = padX + ((p.x + 1) / 2) * w;
+          const cy = padY + ((p.y + 1) / 2) * h;
+          node.x = cx;
+          node.y = cy;
+        }
+        render();
+      }
+
+      // ---------- Nodes ----------
+
+      /** Adds a new node, offset so new nodes don't stack exactly. */
+      function createNode() {
+        const offset = (nodes.length % 10) * 20;
+        const node = {
+          id: nextId++,
+          contents: "*",
+          quantumMetaData: "",
+          x: 40 + offset,
+          y: 40 + offset,
+        };
+        nodes.push(node);
+        selectedId = node.id;
+        render();
+      }
+
+      /**
+       * Replaces the graph with a rows × cols grid of empty cells, each joined
+       * to its orthogonal neighbours, as in a classical Kurotto puzzle.
+       * Ids run row by row from 1 (top left).
+       * @param {number} rows
+       * @param {number} cols
+       */
+      function createGrid(rows, cols) {
+        const spacing = Math.max(
+          30,
+          Math.min(
+            80,
+            (canvas.clientWidth - 80) / Math.max(cols - 1, 1),
+            (canvas.clientHeight - 80) / Math.max(rows - 1, 1),
+          ),
+        );
+        nodes = [];
+        edges = [];
+        const id = (r, c) => r * cols + c + 1;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            nodes.push({
+              id: id(r, c),
+              contents: "*",
+              quantumMetaData: "",
+              x: 40 + c * spacing,
+              y: 40 + r * spacing,
+            });
+            if (c + 1 < cols) edges.push({ from: id(r, c), to: id(r, c + 1) });
+            if (r + 1 < rows) edges.push({ from: id(r, c), to: id(r + 1, c) });
+          }
+        }
+        nextId = rows * cols + 1;
+        selectedId = null;
+        fileName = `grid-${rows}x${cols}.txt`;
+        setEdgeMode(false);
+        render();
+      }
+
+      /** Asks for grid dimensions, then replaces the graph with that grid. */
+      function promptForGrid() {
+        const answer = prompt("Grid size (rows x columns), e.g. 5x5", "5x5");
+        if (answer === null) return;
+        const m = /^\s*(\d+)\s*[x×*,\s]\s*(\d+)\s*$/i.exec(answer);
+        const rows = m ? Number(m[1]) : 0,
+          cols = m ? Number(m[2]) : 0;
+        if (rows < 1 || cols < 1 || rows * cols > 2500) {
+          alert("Enter two whole numbers like 5x5 (at most 2500 cells).");
+          return;
+        }
+        if (nodes.length && !confirm("Replace the current graph with a new grid?"))
+          return;
+        createGrid(rows, cols);
+      }
+
+      /**
+       * Removes a node and every edge touching it.
+       * @param {number} id
+       */
+      function deleteNode(id) {
+        nodes = nodes.filter((n) => n.id !== id);
+        edges = edges.filter((e) => e.from !== id && e.to !== id);
+        if (selectedId === id) selectedId = null;
+        if (edgeSource === id) edgeSource = null;
+        render();
+      }
+
+      /**
+       * Makes a node's label editable and selects its text.
+       * @param {GraphNode} node
+       * @param {HTMLDivElement} label
+       */
+      function startRename(node, label) {
+        label.contentEditable = "true";
+        label.focus();
+        document.getSelection().selectAllChildren(label);
+      }
+
+      /**
+       * Selects a node without a full re-render.
+       * @param {number | null} id null clears the selection.
+       */
+      function setSelected(id) {
+        selectedId = id;
+        nodeEls.forEach((el, nid) =>
+          el.classList.toggle("selected", nid === id),
+        );
+      }
+
+      /**
+       * Starts dragging a node, or picks it as an edge end in edge mode.
+       * @param {MouseEvent} e
+       * @param {GraphNode} node
+       * @param {HTMLDivElement} el
+       */
+      function onNodeMouseDown(e, node, el) {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        hideMenu();
+        if (el.querySelector(".label").isContentEditable) return;
+
+        if (edgeMode) {
+          pickEdgeNode(node.id);
+          return;
+        }
+
+        setSelected(node.id);
+        const startX = e.clientX,
+          startY = e.clientY;
+        const origX = node.x,
+          origY = node.y;
+        const onMove = (ev) => {
+          node.x = Math.max(0, origX + ev.clientX - startX);
+          node.y = Math.max(0, origY + ev.clientY - startY);
+          el.style.left = node.x + "px";
+          el.style.top = node.y + "px";
+          renderEdges();
+        };
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      }
+
+      // ---------- Edges ----------
+
+      /**
+       * Turns edge-picking mode on or off.
+       * @param {boolean} on
+       * @param {number | null} [sourceId] Node already picked as the first end.
+       */
+      function setEdgeMode(on, sourceId = null) {
+        edgeMode = on;
+        edgeSource = on ? sourceId : null;
+        addEdgeBtn.classList.toggle("active", on);
+        canvas.classList.toggle("edge-mode", on);
+        hintEl.textContent = !on
+          ? ""
+          : edgeSource === null
+            ? "Click the first node (Esc to cancel)"
+            : "Click the second node (Esc to cancel)";
+        nodeEls.forEach((el, id) =>
+          el.classList.toggle("edge-source", id === edgeSource),
+        );
+        renderEdges();
+      }
+
+      /**
+       * Whether an edge already joins two nodes, in either direction.
+       * @param {number} a
+       * @param {number} b
+       * @returns {boolean}
+       */
+      function edgeExists(a, b) {
+        return edges.some(
+          (e) => (e.from === a && e.to === b) || (e.from === b && e.to === a),
+        );
+      }
+
+      /**
+       * Handles a node click in edge mode: picks the first end, or creates the edge.
+       * @param {number} id
+       */
+      function pickEdgeNode(id) {
+        if (edgeSource === null) {
+          setEdgeMode(true, id);
+        } else if (id === edgeSource) {
+          setEdgeMode(true, null); // clicking the same node again un-picks it
+        } else {
+          if (!edgeExists(edgeSource, id)) {
+            const edge = { from: edgeSource, to: id };
+            if (graphIsPlanar(nodes, [...edges, edge])) {
+              edges.push(edge);
+            } else {
+              showMessage("Edge not added: the graph would no longer be planar.");
+            }
+          }
+          setEdgeMode(false);
+          updateStatus();
+        }
+      }
+
+      /**
+       * @param {GraphEdge} edge The exact edge object to remove.
+       */
+      function deleteEdge(edge) {
+        edges = edges.filter((e) => e !== edge);
+        render();
+      }
+
+      // ---------- Context menu ----------
+
+      /**
+       * Opens the context menu at the mouse position.
+       * @param {MouseEvent} e
+       * @param {MenuItem[]} items
+       */
+      function showMenu(e, items) {
+        e.preventDefault();
+        e.stopPropagation();
+        menu.innerHTML = "";
+        for (const { label, action, danger } of items) {
+          const btn = document.createElement("button");
+          btn.textContent = label;
+          if (danger) btn.className = "danger";
+          btn.addEventListener("click", () => {
+            hideMenu();
+            action();
+          });
+          menu.appendChild(btn);
+        }
+        menu.hidden = false;
+        // Keep the menu inside the window.
+        const x = Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 4);
+        const y = Math.min(
+          e.clientY,
+          window.innerHeight - menu.offsetHeight - 4,
+        );
+        menu.style.left = x + "px";
+        menu.style.top = y + "px";
+      }
+
+      /** Closes the context menu. */
+      function hideMenu() {
+        menu.hidden = true;
+      }
+
+      /**
+       * @param {MouseEvent} e
+       * @param {GraphNode} node
+       * @param {HTMLDivElement} label
+       */
+      function showNodeMenu(e, node, label) {
+        setSelected(node.id);
+        showMenu(e, [
+          {
+            label: "Add edge from here",
+            action: () => setEdgeMode(true, node.id),
+          },
+          {
+            label: "Set white node",
+            action: () => setNodeContents(node.id, "w"),
+          },
+          {
+            label: "Set black node",
+            action: () => setNodeContents(node.id, "b"),
+          },
+          {
+            label: "Set Empty node",
+            action: () => setNodeContents(node.id, "*"),
+          },
+          {
+            label: "Set Island Number",
+            action: () => {
+              let number = prompt("Input Island Number", "");
+              let num = Number(number);
+              if (num < 0 || !Number.isInteger(num)) {
+                alert("Invalid island number");
+              } else {
+                setNodeContents(node.id, number);
+              }
+            },
+          },
+          {
+            label: "Remove node",
+            action: () => deleteNode(node.id),
+            danger: true,
+          },
+        ]);
+      }
+
+      /**
+       * @param {number} nodeId
+       * @param {string} contents
+       */
+      function setNodeContents(nodeId, contents) {
+        for (const el of nodes) {
+          if (el.id === nodeId) {
+            el.contents = contents;
+            render();
+            break;
+          }
+        }
+      }
+
+      /**
+       * @param {MouseEvent} e
+       * @param {GraphEdge} edge
+       */
+      function showEdgeMenu(e, edge) {
+        showMenu(e, [
+          {
+            label: "Remove edge",
+            action: () => deleteEdge(edge),
+            danger: true,
+          },
+        ]);
+      }
+
+      // ---------- Load / Save ----------
+
+      /**
+       * Writes the graph in the line format described at the top of the script.
+       * @param {GraphNode[]} nodeList
+       * @param {GraphEdge[]} edgeList
+       * @returns {string}
+       */
+      function serializeGraph(nodeList, edgeList) {
+        /** @type {Map<number, number[]>} */
+        const nbrs = new Map(nodeList.map((n) => [n.id, []]));
+        for (const e of edgeList) {
+          nbrs.get(e.from)?.push(e.to);
+          nbrs.get(e.to)?.push(e.from);
+        }
+        return (
+          nodeList
+            .map((n) => {
+              const connections = nbrs.get(n.id).sort((a, b) => a - b).join(",");
+              const render = `x-${Math.round(n.x)},y-${Math.round(n.y)}`;
+              const meta = n.quantumMetaData.replace(/[\r\n]+/g, " ");
+              return `${n.id}:${n.contents}:${connections}:${render}:${meta}`;
+            })
+            .join("\n") + "\n"
+        );
+      }
+
+      /**
+       * Parses the line format described at the top of the script.
+       * @param {string} text
+       * @returns {{ nodes: GraphNode[], edges: GraphEdge[], hasPositions: boolean }}
+       *   hasPositions is false if any node had no x/y.
+       * @throws {Error} naming the offending line
+       */
+      function parseGraph(text) {
+        /** @type {GraphNode[]} */
+        const parsedNodes = [];
+        /** Node id -> [line number, listed neighbour ids]. @type {Map<number, [number, number[]]>} */
+        const connections = new Map();
+        let hasPositions = true;
+
+        text.split(/\r?\n/).forEach((raw, i) => {
+          const lineNo = i + 1;
+          const line = raw.trim();
+          if (!line) return;
+          const fail = (msg) => {
+            throw new Error(`line ${lineNo}: ${msg}`);
+          };
+
+          const fields = line.split(":");
+          if (fields.length < 5)
+            fail("expected id:contents:connections:render info:metadata");
+          const [idText, contents, connText, renderText] = fields.map((f) => f.trim());
+          const meta = fields.slice(4).join(":").trim();
+
+          const id = Number(idText);
+          if (!idText || !Number.isInteger(id)) fail(`invalid node id "${idText}"`);
+          if (connections.has(id)) fail(`duplicate node id ${id}`);
+          if (!/^(w|b|\*|\d+)$/.test(contents))
+            fail(`invalid contents "${contents}" (expected w, b, * or a number)`);
+
+          const nbrIds = connText
+            ? connText.split(",").map((s) => {
+                const n = Number(s.trim());
+                if (!s.trim() || !Number.isInteger(n))
+                  fail(`invalid connection "${s.trim()}"`);
+                return n;
+              })
+            : [];
+
+          /** @type {Record<string, number>} */
+          const render = {};
+          for (const pair of renderText ? renderText.split(",") : []) {
+            const m = /^\s*(\w+)-(-?\d+(?:\.\d+)?)\s*$/.exec(pair);
+            if (!m) fail(`invalid render info "${pair.trim()}" (expected key-number)`);
+            render[m[1]] = Number(m[2]);
+          }
+          if (render.x === undefined || render.y === undefined) hasPositions = false;
+
+          connections.set(id, [lineNo, nbrIds]);
+          parsedNodes.push({
+            id,
+            contents,
+            quantumMetaData: meta,
+            x: render.x ?? 0,
+            y: render.y ?? 0,
+          });
+        });
+
+        /** @type {GraphEdge[]} */
+        const parsedEdges = [];
+        const seen = new Set();
+        for (const [id, [lineNo, nbrIds]] of connections) {
+          for (const other of nbrIds) {
+            if (!connections.has(other))
+              throw new Error(`line ${lineNo}: connection to unknown node ${other}`);
+            if (other === id)
+              throw new Error(`line ${lineNo}: node ${id} is connected to itself`);
+            const key = id < other ? `${id},${other}` : `${other},${id}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            parsedEdges.push({ from: id, to: other });
+          }
+        }
+        return { nodes: parsedNodes, edges: parsedEdges, hasPositions };
+      }
+
+      /** Downloads the graph as a text file. */
+      function saveFile() {
+        const blob = new Blob([serializeGraph(nodes, edges)], {
+          type: "text/plain",
+        });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = fileName;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      }
+
+      /**
+       * Reads a graph file and replaces the current graph. Nodes without x/y
+       * are arranged with Organize.
+       * @param {File} file
+       */
+      function loadFile(file) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const parsed = parseGraph(/** @type {string} */ (reader.result));
+            if (!graphIsPlanar(parsed.nodes, parsed.edges))
+              throw new Error("the graph is not planar");
+
+            nodes = parsed.nodes;
+            edges = parsed.edges;
+            nextId = nodes.reduce((m, n) => Math.max(m, n.id), 0) + 1;
+            selectedId = null;
+            fileName = file.name;
+            setEdgeMode(false);
+            render();
+            if (!parsed.hasPositions) organize();
+          } catch (err) {
+            alert("Could not load file: " + err.message);
+          }
+        };
+        reader.readAsText(file);
+      }
+
+      // ---------- Wiring ----------
+
+      document
+        .getElementById("btn-add-node")
+        .addEventListener("click", createNode);
+      document
+        .getElementById("btn-new-grid")
+        .addEventListener("click", promptForGrid);
+      document.getElementById("btn-save").addEventListener("click", saveFile);
+      document
+        .getElementById("btn-load")
+        .addEventListener("click", () => fileInput.click());
+      addEdgeBtn.addEventListener("click", () => setEdgeMode(!edgeMode));
+      document
+        .getElementById("btn-organize")
+        .addEventListener("click", organize);
+      fileInput.addEventListener("change", () => {
+        if (fileInput.files[0]) loadFile(fileInput.files[0]);
+        fileInput.value = "";
+      });
+
+      canvas.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        hideMenu();
+        setSelected(null);
+      });
+      canvas.addEventListener("mousemove", (e) => {
+        if (!edgeMode || edgeSource === null) return;
+        const r = canvas.getBoundingClientRect();
+        mouse = { x: e.clientX - r.left, y: e.clientY - r.top };
+        renderEdges();
+      });
+      canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+      document.addEventListener("mousedown", (e) => {
+        if (!menu.contains(e.target)) hideMenu();
+      });
+      window.addEventListener("blur", hideMenu);
+
+      document.addEventListener("keydown", (e) => {
+        if (document.activeElement.isContentEditable) return;
+        if (e.key === "Escape") {
+          hideMenu();
+          if (edgeMode) setEdgeMode(false);
+        } else if (
+          (e.key === "Delete" || e.key === "Backspace") &&
+          selectedId !== null
+        ) {
+          deleteNode(selectedId);
+        }
+      });
+
+      render();
+    </script>
+  </body>
+</html>
