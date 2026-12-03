@@ -157,6 +157,110 @@
       #context-menu button.danger:hover {
         background: #8a3d3d;
       }
+
+      /* ----- Board view ----- */
+      #cells {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      #cells polygon {
+        stroke: #1e1e24;
+        stroke-width: 2;
+        stroke-linejoin: round;
+        cursor: pointer;
+      }
+      #cells polygon.cell-empty {
+        fill: #8c8c99;
+      }
+      #cells polygon.cell-white {
+        fill: #f2f2f2;
+      }
+      #cells polygon.cell-black {
+        fill: #111114;
+      }
+      #cells polygon.cell-clue {
+        fill: #f2f2f2;
+      }
+      #cells polygon:hover {
+        filter: brightness(1.12);
+      }
+      #cells polygon.selected {
+        stroke: #8ab4ff;
+        stroke-width: 3;
+      }
+      #cells polygon.edge-source {
+        stroke: #f0b35a;
+        stroke-width: 3;
+      }
+      #cells .clue-ring {
+        fill: none;
+        stroke: #222;
+        stroke-width: 1.5;
+        pointer-events: none;
+      }
+      #cells text {
+        fill: #222;
+        font-weight: 600;
+        text-anchor: middle;
+        dominant-baseline: central;
+        pointer-events: none;
+        user-select: none;
+      }
+
+      /* ----- New board dialog ----- */
+      #board-dialog {
+        padding: 20px;
+        min-width: 260px;
+        border: 1px solid #4a4a58;
+        border-radius: 8px;
+        background: #2a2a33;
+        color: #e6e6e6;
+      }
+      #board-dialog::backdrop {
+        background: #0008;
+      }
+      #board-dialog h3 {
+        margin: 0 0 14px;
+        font-size: 1.05em;
+      }
+      #board-dialog label {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 10px;
+      }
+      #board-dialog select,
+      #board-dialog input {
+        width: 120px;
+        padding: 4px 6px;
+        border: 1px solid #4a4a58;
+        border-radius: 4px;
+        background: #1e1e24;
+        color: inherit;
+        font: inherit;
+      }
+      #board-dialog .buttons {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 16px;
+      }
+      #board-dialog button {
+        padding: 6px 14px;
+        border: 1px solid #4a4a58;
+        border-radius: 4px;
+        background: #34343f;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      #board-dialog button[value="create"] {
+        background: #3d5a8a;
+        border-color: #8ab4ff;
+      }
     </style>
   </head>
   <body>
@@ -164,8 +268,8 @@
       <button id="btn-load">Load</button>
       <button id="btn-save">Save</button>
       <div class="sep"></div>
-      <button id="btn-new-grid" title="Start a classical Kurotto grid">
-        New Grid
+      <button id="btn-new-board" title="Start a square, hex or triangle board">
+        New Board
       </button>
       <button id="btn-add-node">Create Node</button>
       <button id="btn-add-edge">Add Edge</button>
@@ -173,22 +277,62 @@
       <button id="btn-organize" title="Rearrange nodes so no edges cross">
         Organize
       </button>
+      <button id="btn-board-view" title="Draw each node as a board cell">
+        Board View
+      </button>
       <span id="hint"></span>
       <span id="message"></span>
       <span id="status"></span>
-      <input
-        type="file"
-        id="file-input"
-        accept=".txt,text/plain"
-        hidden
-      />
+      <input type="file" id="file-input" accept=".txt,text/plain" hidden />
     </div>
     <div id="canvas">
+      <svg id="cells"></svg>
       <svg id="edges"></svg>
     </div>
     <div id="context-menu" hidden></div>
 
+    <dialog id="board-dialog">
+      <form method="dialog">
+        <h3>New board</h3>
+        <label>
+          Cell shape
+          <select id="board-shape">
+            <option value="square">Squares</option>
+            <option value="hex">Hexagons</option>
+            <option value="triangle">Triangles</option>
+          </select>
+        </label>
+        <label>
+          Rows
+          <input
+            id="board-rows"
+            type="number"
+            min="1"
+            max="50"
+            value="5"
+            required
+          />
+        </label>
+        <label>
+          Columns
+          <input
+            id="board-cols"
+            type="number"
+            min="1"
+            max="50"
+            value="5"
+            required
+          />
+        </label>
+        <div class="buttons">
+          <button value="cancel" formnovalidate>Cancel</button>
+          <button value="create">Create</button>
+        </div>
+      </form>
+    </dialog>
+
     <script src="planar.js"></script>
+    <script src="board.js"></script>
     <script>
       // ---------- Types ----------
 
@@ -242,6 +386,11 @@
        * @property {boolean} [danger]     Styles the item as destructive.
        */
 
+      /**
+       * Cell shape for New Board (see board.js).
+       * @typedef {'square' | 'hex' | 'triangle'} BoardShape
+       */
+
       // ---------- DOM ----------
 
       const canvas = document.getElementById("canvas");
@@ -279,12 +428,19 @@
 
       // ---------- Rendering ----------
 
+      /** Whether nodes are drawn as board cells instead of boxes and lines. @type {boolean} */
+      let boardMode = false;
+      /** Cell polygon for each node id in board view. @type {Map<number, SVGPolygonElement>} */
+      const cellEls = new Map();
+      const cellsSvg = document.getElementById("cells");
+
       /** Rebuilds all node elements and edges from state. */
       function render() {
         canvas.querySelectorAll(".node").forEach((el) => el.remove());
         nodeEls.clear();
+        renderBoard();
 
-        for (const node of nodes) {
+        for (const node of boardMode ? [] : nodes) {
           const el = document.createElement("div");
           el.className = "node";
           el.classList.toggle("selected", node.id === selectedId);
@@ -305,8 +461,9 @@
               el.style.backgroundColor = "black";
               break;
             default:
-              el.style.backgroundColor = "grey";
+              el.style.backgroundColor = "white";
               label.innerText = node.contents;
+              label.style.color = "black";
           }
 
           label.addEventListener("keydown", (e) => {
@@ -330,18 +487,101 @@
       }
 
       /**
-       * Centre of a node's element in canvas pixels.
+       * Centre of a node in canvas pixels.
        * @param {number} id
-       * @returns {Point | null} null if the node isn't rendered.
+       * @returns {Point | null} null if there is no such node.
        */
       function nodeCenter(id) {
-        const el = nodeEls.get(id);
         const node = nodes.find((n) => n.id === id);
-        if (!el || !node) return null;
-        return {
-          x: node.x,
-          y: node.y,
-        };
+        return node ? { x: node.x, y: node.y } : null;
+      }
+
+      /**
+       * Draws every node as a board cell (board view only; clears otherwise).
+       * Cells come from the faces of the current drawing, so a drawing with
+       * crossings gives overlapping cells.
+       */
+      function renderBoard() {
+        cellsSvg.innerHTML = "";
+        cellEls.clear();
+        if (!boardMode) return;
+
+        const cells = Board.cells(
+          nodes,
+          edges.map((e) => [e.from, e.to]),
+          { fallbackRadius: 24 },
+        );
+        /** Clue labels, drawn after every cell so no cell covers them. @type {SVGElement[]} */
+        const labels = [];
+        for (const node of nodes) {
+          const poly = cells.get(node.id);
+          if (!poly) continue;
+          const isClue = /^\d+$/.test(node.contents);
+          const kind = isClue
+            ? "clue"
+            : ({ w: "white", b: "black" }[node.contents] ?? "empty");
+
+          const el = document.createElementNS(SVG_NS, "polygon");
+          el.setAttribute(
+            "points",
+            poly.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "),
+          );
+          el.classList.add(`cell-${kind}`);
+          el.classList.toggle("selected", node.id === selectedId);
+          el.classList.toggle("edge-source", node.id === edgeSource);
+          el.addEventListener("mousedown", (e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            hideMenu();
+            if (edgeMode) pickEdgeNode(node.id);
+            else setSelected(node.id);
+          });
+          el.addEventListener("contextmenu", (e) =>
+            showNodeMenu(e, node, null),
+          );
+          cellsSvg.appendChild(el);
+          cellEls.set(node.id, el);
+
+          if (isClue) {
+            // Size the clue to the largest circle that fits in the cell.
+            const inner = Math.min(
+              ...poly.map((p, i) => {
+                const q = poly[(i + 1) % poly.length];
+                const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+                return Math.abs(
+                  ((q.x - p.x) * (p.y - node.y) -
+                    (p.x - node.x) * (q.y - p.y)) /
+                    len,
+                );
+              }),
+            );
+            const r = Math.max(6, inner * 0.75);
+            const ring = document.createElementNS(SVG_NS, "circle");
+            ring.setAttribute("cx", node.x);
+            ring.setAttribute("cy", node.y);
+            ring.setAttribute("r", r);
+            ring.setAttribute("class", "clue-ring");
+            const text = document.createElementNS(SVG_NS, "text");
+            text.setAttribute("x", node.x);
+            text.setAttribute("y", node.y);
+            text.setAttribute(
+              "font-size",
+              Math.max(9, r * (node.contents.length > 1 ? 0.95 : 1.2)),
+            );
+            text.textContent = node.contents;
+            labels.push(ring, text);
+          }
+        }
+        cellsSvg.append(...labels);
+      }
+
+      /** Switches between graph view and board view. */
+      function toggleBoardView() {
+        boardMode = !boardMode;
+        document
+          .getElementById("btn-board-view")
+          .classList.toggle("active", boardMode);
+        render();
       }
 
       /**
@@ -389,8 +629,10 @@
           for (let j = i + 1; j < list.length; j++) {
             const [e2, [c, d]] = list[j];
             const sharesNode =
-              e1.from === e2.from || e1.from === e2.to ||
-              e1.to === e2.from || e1.to === e2.to;
+              e1.from === e2.from ||
+              e1.from === e2.to ||
+              e1.to === e2.from ||
+              e1.to === e2.to;
             if (!sharesNode && segmentsCross(a, b, c, d)) {
               crossed.add(e1);
               crossed.add(e2);
@@ -415,7 +657,7 @@
           if (a && b) segs.set(edge, [a, b]);
         }
         const { crossed, count } = findCrossings(segs);
-        for (const [edge, [a, b]] of segs) {
+        for (const [edge, [a, b]] of boardMode ? [] : segs) {
           const g = document.createElementNS(SVG_NS, "g");
           const hit = makeLine(a, b, "hit");
           hit.addEventListener("contextmenu", (e) => showEdgeMenu(e, edge));
@@ -483,8 +725,9 @@
           maxW = Math.max(maxW, el.offsetWidth);
           maxH = Math.max(maxH, el.offsetHeight);
         });
-        const padX = 24 + maxW / 2,
-          padY = 24 + maxH / 2;
+        // Board view has no boxes, but cells reach past their centres.
+        const padX = boardMode ? 56 : 24 + maxW / 2,
+          padY = boardMode ? 56 : 24 + maxH / 2;
         const w = Math.max(canvas.clientWidth - 2 * padX, 100);
         const h = Math.max(canvas.clientHeight - 2 * padY, 100);
 
@@ -525,59 +768,76 @@
       }
 
       /**
-       * Replaces the graph with a rows × cols grid of empty cells, each joined
-       * to its orthogonal neighbours, as in a classical Kurotto puzzle.
-       * Ids run row by row from 1 (top left).
+       * Replaces the graph with a rows × cols board of empty cells, each joined
+       * to the cells it shares a side with. Ids run row by row from 1 (top left).
+       * @param {BoardShape} shape square, hex or triangle cells
        * @param {number} rows
        * @param {number} cols
        */
-      function createGrid(rows, cols) {
+      function createBoard(shape, rows, cols) {
+        const lattice = Board.lattice(shape, rows, cols);
+        const xs = lattice.nodes.map((n) => n.x),
+          ys = lattice.nodes.map((n) => n.y);
+        const minX = Math.min(...xs),
+          minY = Math.min(...ys);
+        const spanX = Math.max(...xs) - minX,
+          spanY = Math.max(...ys) - minY;
+        // Neighbouring cells are 1 unit apart; scale so the board fits.
+        const margin = 56;
         const spacing = Math.max(
-          30,
+          24,
           Math.min(
-            80,
-            (canvas.clientWidth - 80) / Math.max(cols - 1, 1),
-            (canvas.clientHeight - 80) / Math.max(rows - 1, 1),
+            72,
+            spanX ? (canvas.clientWidth - 2 * margin) / spanX : Infinity,
+            spanY ? (canvas.clientHeight - 2 * margin) / spanY : Infinity,
           ),
         );
-        nodes = [];
-        edges = [];
-        const id = (r, c) => r * cols + c + 1;
-        for (let r = 0; r < rows; r++) {
-          for (let c = 0; c < cols; c++) {
-            nodes.push({
-              id: id(r, c),
-              contents: "*",
-              quantumMetaData: "",
-              x: 40 + c * spacing,
-              y: 40 + r * spacing,
-            });
-            if (c + 1 < cols) edges.push({ from: id(r, c), to: id(r, c + 1) });
-            if (r + 1 < rows) edges.push({ from: id(r, c), to: id(r + 1, c) });
-          }
-        }
-        nextId = rows * cols + 1;
+        nodes = lattice.nodes.map((n) => ({
+          id: /** @type {number} */ (n.id),
+          contents: "*",
+          quantumMetaData: "",
+          x: margin + (n.x - minX) * spacing,
+          y: margin + (n.y - minY) * spacing,
+        }));
+        edges = lattice.edges.map(([from, to]) => ({
+          from: /** @type {number} */ (from),
+          to: /** @type {number} */ (to),
+        }));
+        nextId = nodes.length + 1;
         selectedId = null;
-        fileName = `grid-${rows}x${cols}.txt`;
+        fileName = `${shape}-${rows}x${cols}.txt`;
         setEdgeMode(false);
         render();
       }
 
-      /** Asks for grid dimensions, then replaces the graph with that grid. */
-      function promptForGrid() {
-        const answer = prompt("Grid size (rows x columns), e.g. 5x5", "5x5");
-        if (answer === null) return;
-        const m = /^\s*(\d+)\s*[x×*,\s]\s*(\d+)\s*$/i.exec(answer);
-        const rows = m ? Number(m[1]) : 0,
-          cols = m ? Number(m[2]) : 0;
-        if (rows < 1 || cols < 1 || rows * cols > 2500) {
-          alert("Enter two whole numbers like 5x5 (at most 2500 cells).");
+      const boardDialog = /** @type {HTMLDialogElement} */ (
+        document.getElementById("board-dialog")
+      );
+
+      /** Opens the New Board dialog. */
+      function openBoardDialog() {
+        boardDialog.returnValue = "";
+        boardDialog.showModal();
+      }
+
+      boardDialog.addEventListener("close", () => {
+        if (boardDialog.returnValue !== "create") return;
+        const shape = /** @type {BoardShape} */ (
+          document.getElementById("board-shape").value
+        );
+        const rows = Number(document.getElementById("board-rows").value);
+        const cols = Number(document.getElementById("board-cols").value);
+        if (!(rows >= 1 && cols >= 1 && rows <= 50 && cols <= 50)) {
+          showMessage("Rows and columns must be whole numbers from 1 to 50.");
           return;
         }
-        if (nodes.length && !confirm("Replace the current graph with a new grid?"))
+        if (
+          nodes.length &&
+          !confirm("Replace the current graph with a new board?")
+        )
           return;
-        createGrid(rows, cols);
-      }
+        createBoard(shape, Math.floor(rows), Math.floor(cols));
+      });
 
       /**
        * Removes a node and every edge touching it.
@@ -608,9 +868,9 @@
        */
       function setSelected(id) {
         selectedId = id;
-        nodeEls.forEach((el, nid) =>
-          el.classList.toggle("selected", nid === id),
-        );
+        for (const els of [nodeEls, cellEls]) {
+          els.forEach((el, nid) => el.classList.toggle("selected", nid === id));
+        }
       }
 
       /**
@@ -667,9 +927,11 @@
           : edgeSource === null
             ? "Click the first node (Esc to cancel)"
             : "Click the second node (Esc to cancel)";
-        nodeEls.forEach((el, id) =>
-          el.classList.toggle("edge-source", id === edgeSource),
-        );
+        for (const els of [nodeEls, cellEls]) {
+          els.forEach((el, id) =>
+            el.classList.toggle("edge-source", id === edgeSource),
+          );
+        }
         renderEdges();
       }
 
@@ -700,7 +962,9 @@
             if (graphIsPlanar(nodes, [...edges, edge])) {
               edges.push(edge);
             } else {
-              showMessage("Edge not added: the graph would no longer be planar.");
+              showMessage(
+                "Edge not added: the graph would no longer be planar.",
+              );
             }
           }
           setEdgeMode(false);
@@ -843,7 +1107,10 @@
         return (
           nodeList
             .map((n) => {
-              const connections = nbrs.get(n.id).sort((a, b) => a - b).join(",");
+              const connections = nbrs
+                .get(n.id)
+                .sort((a, b) => a - b)
+                .join(",");
               const render = `x-${Math.round(n.x)},y-${Math.round(n.y)}`;
               const meta = n.quantumMetaData.replace(/[\r\n]+/g, " ");
               return `${n.id}:${n.contents}:${connections}:${render}:${meta}`;
@@ -877,14 +1144,19 @@
           const fields = line.split(":");
           if (fields.length < 5)
             fail("expected id:contents:connections:render info:metadata");
-          const [idText, contents, connText, renderText] = fields.map((f) => f.trim());
+          const [idText, contents, connText, renderText] = fields.map((f) =>
+            f.trim(),
+          );
           const meta = fields.slice(4).join(":").trim();
 
           const id = Number(idText);
-          if (!idText || !Number.isInteger(id)) fail(`invalid node id "${idText}"`);
+          if (!idText || !Number.isInteger(id))
+            fail(`invalid node id "${idText}"`);
           if (connections.has(id)) fail(`duplicate node id ${id}`);
           if (!/^(w|b|\*|\d+)$/.test(contents))
-            fail(`invalid contents "${contents}" (expected w, b, * or a number)`);
+            fail(
+              `invalid contents "${contents}" (expected w, b, * or a number)`,
+            );
 
           const nbrIds = connText
             ? connText.split(",").map((s) => {
@@ -899,10 +1171,14 @@
           const render = {};
           for (const pair of renderText ? renderText.split(",") : []) {
             const m = /^\s*(\w+)-(-?\d+(?:\.\d+)?)\s*$/.exec(pair);
-            if (!m) fail(`invalid render info "${pair.trim()}" (expected key-number)`);
+            if (!m)
+              fail(
+                `invalid render info "${pair.trim()}" (expected key-number)`,
+              );
             render[m[1]] = Number(m[2]);
           }
-          if (render.x === undefined || render.y === undefined) hasPositions = false;
+          if (render.x === undefined || render.y === undefined)
+            hasPositions = false;
 
           connections.set(id, [lineNo, nbrIds]);
           parsedNodes.push({
@@ -920,9 +1196,13 @@
         for (const [id, [lineNo, nbrIds]] of connections) {
           for (const other of nbrIds) {
             if (!connections.has(other))
-              throw new Error(`line ${lineNo}: connection to unknown node ${other}`);
+              throw new Error(
+                `line ${lineNo}: connection to unknown node ${other}`,
+              );
             if (other === id)
-              throw new Error(`line ${lineNo}: node ${id} is connected to itself`);
+              throw new Error(
+                `line ${lineNo}: node ${id} is connected to itself`,
+              );
             const key = id < other ? `${id},${other}` : `${other},${id}`;
             if (seen.has(key)) continue;
             seen.add(key);
@@ -978,8 +1258,11 @@
         .getElementById("btn-add-node")
         .addEventListener("click", createNode);
       document
-        .getElementById("btn-new-grid")
-        .addEventListener("click", promptForGrid);
+        .getElementById("btn-new-board")
+        .addEventListener("click", openBoardDialog);
+      document
+        .getElementById("btn-board-view")
+        .addEventListener("click", toggleBoardView);
       document.getElementById("btn-save").addEventListener("click", saveFile);
       document
         .getElementById("btn-load")

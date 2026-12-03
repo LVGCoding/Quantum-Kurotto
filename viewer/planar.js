@@ -4,9 +4,12 @@
 //   Left-Right Planarity Test"), following the structure of NetworkX's
 //   implementation. Produces a combinatorial embedding (rotation system).
 // - Layout: connect + biconnect the embedding, triangulate every face except
-//   the largest one, pin the largest face to a circle, and place every other
-//   node at the average of its neighbours (Tutte / barycentric embedding).
-//   With a convex outer face this gives a drawing with no edge crossings.
+//   the largest one, pin the largest face round a rounded square, and place
+//   every other node at the weighted average of its neighbours (Tutte /
+//   barycentric embedding), with the added edges pulling only weakly so the
+//   real faces come out close to convex. With a convex outer face this gives
+//   a drawing with no edge crossings. A spring pass then evens out the
+//   spacing, refusing moves that cross edges, crowd nodes or dent a face.
 //
 // Exposes `Planar` as a global in the browser and via module.exports in Node.
 
@@ -430,6 +433,9 @@
 
   // ---------- Layout ----------
 
+  /** Pull of an edge added only to make the layout well defined (real: 1). */
+  const ADDED_EDGE_WEIGHT = 0.2;
+
   /**
    * Walks the face to the side of start→outgoing, adding edges wherever a node
    * repeats so the face becomes a simple cycle. Returns the face's nodes, or
@@ -511,14 +517,50 @@
   }
 
   /**
+   * n points evenly spaced round the superellipse |x|^6 + |y|^6 = 1 (a square
+   * with rounded corners), clockwise from the top-left corner.
+   * @param {number} n
+   * @returns {LayoutPoint[]}
+   */
+  function roundedSquare(n) {
+    const samples = 64 * n + 256;
+    const curve = [];
+    for (let i = 0; i <= samples; i++) {
+      const t = -0.75 * Math.PI + (2 * Math.PI * i) / samples;
+      const c = Math.cos(t), s = Math.sin(t);
+      curve.push({ x: Math.sign(c) * Math.abs(c) ** (1 / 3), y: Math.sign(s) * Math.abs(s) ** (1 / 3) });
+    }
+    const along = [0];
+    for (let i = 1; i <= samples; i++) {
+      along.push(along[i - 1] + Math.hypot(curve[i].x - curve[i - 1].x, curve[i].y - curve[i - 1].y));
+    }
+    const points = [];
+    for (let i = 0, j = 0; i < n; i++) {
+      const target = (along[samples] * i) / n;
+      while (along[j + 1] < target) j++;
+      const f = (target - along[j]) / (along[j + 1] - along[j] || 1);
+      points.push({
+        x: curve[j].x + f * (curve[j + 1].x - curve[j].x),
+        y: curve[j].y + f * (curve[j + 1].y - curve[j].y),
+      });
+    }
+    return points;
+  }
+
+  /**
    * Tutte (barycentric) layout of one connected planar component.
    * @param {Vertex[]} nodeIds a connected component with at least 3 nodes
    * @param {Embedding} emb its planar embedding (modified in place)
-   * @returns {Map<Vertex, LayoutPoint>} positions inside the unit circle
+   * @returns {Map<Vertex, LayoutPoint>} positions inside [-1, 1]²
    */
   function tutteLayout(nodeIds, emb) {
     /** @type {Map<Vertex, LayoutPoint>} */
     const pos = new Map();
+    // Edges added below only keep the drawing from collapsing; they pull far
+    // less than real edges, so real faces come out (nearly) convex.
+    const real = new PairSet();
+    for (const v of nodeIds) for (const w of emb.adj.get(v).keys()) real.add(v, w);
+    const weight = (v, w) => (real.has(v, w) ? 1 : ADDED_EDGE_WEIGHT);
 
     // 1. Make every face a simple cycle and pick the largest as the outer face.
     const counted = new PairSet();
@@ -539,30 +581,36 @@
       if (face !== outer) triangulateFace(emb, face[0], face[1]);
     }
 
-    // 3. Outer face on a circle; every other node at its neighbours' average.
+    // 3. Outer face evenly spaced round a rounded square, so a board's
+    // outline comes out roughly rectangular (but never with three outer nodes
+    // in a line); every other node at its neighbours' average.
     const onOuter = new Set(outer);
-    outer.forEach((v, i) => {
-      const a = (2 * Math.PI * i) / outer.length - Math.PI / 2;
-      pos.set(v, { x: Math.cos(a), y: Math.sin(a) });
-    });
+    const outline = roundedSquare(outer.length);
+    outer.forEach((v, i) => pos.set(v, outline[i]));
 
     const inner = nodeIds.filter(v => !onOuter.has(v));
     if (inner.length) {
       const index = new Map(inner.map((v, i) => [v, i]));
       const nbrs = inner.map(v => [...emb.adj.get(v).keys()]);
-      const innerNbrs = nbrs.map(list => list.filter(w => index.has(w)).map(w => index.get(w)));
+      const weights = inner.map((v, i) => nbrs[i].map(w => weight(v, w)));
+      const total = weights.map(ws => ws.reduce((s, x) => s + x, 0));
       const bx = new Float64Array(inner.length);
       const by = new Float64Array(inner.length);
       nbrs.forEach((list, i) => {
-        for (const w of list) {
-          if (onOuter.has(w)) { bx[i] += pos.get(w).x; by[i] += pos.get(w).y; }
-        }
+        list.forEach((w, k) => {
+          if (onOuter.has(w)) {
+            bx[i] += weights[i][k] * pos.get(w).x;
+            by[i] += weights[i][k] * pos.get(w).y;
+          }
+        });
       });
       const apply = p => {
         const res = new Float64Array(p.length);
         for (let i = 0; i < p.length; i++) {
-          let s = nbrs[i].length * p[i];
-          for (const j of innerNbrs[i]) s -= p[j];
+          let s = total[i] * p[i];
+          nbrs[i].forEach((w, k) => {
+            if (index.has(w)) s -= weights[i][k] * p[index.get(w)];
+          });
           res[i] = s;
         }
         return res;
@@ -575,6 +623,44 @@
   }
 
   // ---------- Relaxation ----------
+
+  /**
+   * Faces of a straight-line drawing, each as its corners in order, with the
+   * sign of its area. Faces that pass a node twice (around a dangling edge
+   * or a bridge) are left out.
+   * @param {Vertex[]} nodeIds
+   * @param {Map<Vertex, Vertex[]>} nbrs
+   * @param {Map<Vertex, LayoutPoint>} pos
+   * @returns {{ corners: Vertex[], sign: number }[]}
+   */
+  function drawingFaces(nodeIds, nbrs, pos) {
+    const angle = (v, w) => Math.atan2(pos.get(w).y - pos.get(v).y, pos.get(w).x - pos.get(v).x);
+    const rot = new Map(nodeIds.map(v => [v, [...nbrs.get(v)].sort((a, b) => angle(v, a) - angle(v, b))]));
+    const seen = new PairSet();
+    const faces = [];
+    for (const v of nodeIds) {
+      for (const w of rot.get(v)) {
+        if (seen.has(v, w)) continue;
+        const corners = [];
+        let a = v, b = w;
+        while (!seen.has(a, b)) {
+          seen.add(a, b);
+          corners.push(a);
+          const around = rot.get(b);
+          const i = around.indexOf(a);
+          [a, b] = [b, around[(i - 1 + around.length) % around.length]];
+        }
+        if (corners.length < 3 || new Set(corners).size !== corners.length) continue;
+        let area = 0;
+        corners.forEach((c, i) => {
+          const p = pos.get(c), q = pos.get(corners[(i + 1) % corners.length]);
+          area += p.x * q.y - q.x * p.y;
+        });
+        faces.push({ corners, sign: Math.sign(area) });
+      }
+    }
+    return faces;
+  }
 
   /** @param {LayoutPoint} p @param {LayoutPoint} a @param {LayoutPoint} b @returns {number} */
   function distToSegment(p, a, b) {
@@ -606,24 +692,64 @@
     const n = nodeIds.length;
     if (n < 2) return;
     const k = Math.sqrt((4 * halfW) / n); // ideal edge length
-    const eps = 1e-6 * k;
+    const clear = 0.25 * k;
     /** @type {Map<Vertex, Vertex[]>} */
     const nbrs = new Map(nodeIds.map(v => [v, []]));
     for (const [a, b] of edgeList) { nbrs.get(a).push(b); nbrs.get(b).push(a); }
 
-    /** Whether node v can sit at p without breaking the drawing. */
-    const canMove = (v, p) => {
+    // Faces stay the same as nodes move (moves never create crossings), so
+    // find them once. For each node: the corners whose angle it affects.
+    /** @type {Map<Vertex, { a: Vertex, b: Vertex, c: Vertex, sign: number }[]>} */
+    const cornersNear = new Map(nodeIds.map(v => [v, []]));
+    for (const { corners, sign } of drawingFaces(nodeIds, nbrs, pos)) {
+      const m = corners.length;
+      corners.forEach((b, i) => {
+        const corner = { a: corners[(i - 1 + m) % m], b, c: corners[(i + 1) % m], sign };
+        for (const v of [corner.a, b, corner.c]) cornersNear.get(v).push(corner);
+      });
+    }
+    /** Whether a face corner bends the wrong way (making the face dented). */
+    const isDent = ({ a, b, c, sign }, v, p) => {
+      const at = u => (u === v ? p : pos.get(u));
+      const pa = at(a), pb = at(b), pc = at(c);
+      const turn = (pb.x - pa.x) * (pc.y - pb.y) - (pb.y - pa.y) * (pc.x - pb.x);
+      const scale = Math.hypot(pb.x - pa.x, pb.y - pa.y) * Math.hypot(pc.x - pb.x, pc.y - pb.y);
+      return turn * sign < -1e-6 * scale;
+    };
+
+    /**
+     * How close node v at p comes to another node, to an edge it isn't on,
+     * or (through its edges) to a node not on them.
+     */
+    const clearance = (v, p) => {
+      let d = Infinity;
       for (const u of nodeIds) {
-        if (u !== v && Math.hypot(pos.get(u).x - p.x, pos.get(u).y - p.y) < eps) return false;
+        if (u !== v) d = Math.min(d, Math.hypot(pos.get(u).x - p.x, pos.get(u).y - p.y));
       }
       for (const [a, b] of edgeList) {
-        if (a !== v && b !== v && distToSegment(p, pos.get(a), pos.get(b)) < eps) return false;
+        if (a !== v && b !== v) d = Math.min(d, distToSegment(p, pos.get(a), pos.get(b)));
       }
       for (const w of nbrs.get(v)) {
-        const q = pos.get(w);
         for (const u of nodeIds) {
-          if (u !== v && u !== w && distToSegment(pos.get(u), p, q) < eps) return false;
+          if (u !== v && u !== w) d = Math.min(d, distToSegment(pos.get(u), p, pos.get(w)));
         }
+      }
+      return d;
+    };
+
+    /** Whether node v can sit at p without breaking the drawing. */
+    const canMove = (v, p) => {
+      // No face may get a new dent.
+      for (const corner of cornersNear.get(v)) {
+        if (isDent(corner, v, p) && !isDent(corner, v, pos.get(v))) return false;
+      }
+      // Nodes keep clear of other nodes and of edges they aren't on: a move
+      // may not bring anything closer than `clear` unless it was already that
+      // close, and may never make the closest approach worse.
+      const pv = pos.get(v);
+      if (clearance(v, p) < Math.min(clear, clearance(v, pv))) return false;
+      for (const w of nbrs.get(v)) {
+        const q = pos.get(w);
         for (const [a, b] of edgeList) {
           if (a === v || b === v || a === w || b === w) continue;
           if (properCross(p, q, pos.get(a), pos.get(b))) return false;
