@@ -1,0 +1,27 @@
+Board Name               Qubit Count               Gate Count               Gate Count After Transpilation               Circuit Depth               Circuit Depth After Transpilation
+2x2 1                    4                         22                       66                                           6                           34
+2x2 2                    2                         6                        16                                           6                           14
+2x2 3                    5                         26                       80                                           6                           34
+2x2 4                    5                         24                       78                                           6                           32
+2x2 5                    4                         20                       64                                           6                           32
+2x2 6                    4                         22                       66                                           6                           34
+3x3 1                    9                         130                      496                                          10                          311
+3x3 2                    8                         126                      482                                          10                          308
+4x4 1                    10                        238                      947                                          16                          629
+4x4 2                    10                        242                      933                                          16                          637
+4x4 3                    12                        436                      2055                                         16                          1150
+4x4 4                    12                        432                      1898                                         16                          925
+4x4 5                    12                        232                      1203                                         10                          623
+4x4 6                    12                        298                      1305                                         12                          633
+4x4 7                    14                        310                      1328                                         12                          754
+4x4 8                    13                        302                      1274                                         12                          637
+square-2x2-1             5                         50                       207                                          6                           118
+square-2x2-2             19                        274                      10324                                        6                           3818
+highDegreeHard           91                        1674                     97240                                        10                          39758
+highDegreeEasy           39                        690                      22887                                        10                          12814
+square-3x3-1             40                        678                      24550                                        10                          9681
+square-3x3-2             112                       2178                     152581                                       10                          53917
+square-4x4-1             68                        1262                     47386                                        16                          17904
+square-4x4-2             80                        1586                     85931                                        12                          31314
+heavyhex-medium          113                       2352                     154106                                       14                          72730
+heavyhex-small           59                        1026                     48828                                        10                          22361

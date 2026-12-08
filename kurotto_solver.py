@@ -18,7 +18,16 @@ pm = generate_preset_pass_manager(backend=backend, optimization_level=0)
 
 
 def neighbors(cell, BOARD, ADJ):
-    return [neighbor for neighbor in ADJ.get(cell, []) if BOARD[neighbor[0]][neighbor[1]] == 0]
+    N = len(BOARD)
+    r, c = cell
+
+    vertex = r * N + c
+
+    return [
+        (v // N, v % N)
+        for v in ADJ.get(vertex, [])
+        if BOARD[v // N][v % N] != -1
+    ]
 
 class PathNode:
     def __init__(self, node=None):
@@ -78,14 +87,18 @@ def enumerate_paths(start, adjacency, max_length):
     def dfs(path):
         paths.append(path)
 
-        if len(path) - 1 == max_length:
+        if len(path) - 1 >= max_length:
             return
 
-        for neighbor in adjacency[path[-1]]:
+        current = path[-1]
+
+        for neighbor in adjacency.get(current, []):
+
             if neighbor not in path:
                 dfs(path + [neighbor])
 
     dfs([start])
+
     return paths
 
 def experiment_preprocessing(N, BOARD, ADJ, Q, S, paths_by_clue, cells, qubit_of):
@@ -104,9 +117,54 @@ def experiment_preprocessing(N, BOARD, ADJ, Q, S, paths_by_clue, cells, qubit_of
     qubit_of.clear()
     qubit_of.update({cell: i for i, cell in enumerate(cells)})
 
-    adjacency_list = {i: [qubit_of[c] for c in neighbors(cell, BOARD, ADJ) if c in qubit_of] for i, cell in enumerate(cells)}
+    # Fixed black cells
+    fixed_black = {
+        (r, c): ("fixed", (r, c))
+        for r in range(N)
+        for c in range(N)
+        if BOARD[r][c] == -2
+    }
 
-    seeds = {cell: [qubit_of[coord] for coord in neighbors(cell, BOARD, ADJ) if coord in qubit_of] for cell in Q}
+    adjacency_list = {}
+
+    # Variable vertices
+    for cell, i in qubit_of.items():
+        adjacency_list[i] = []
+
+        for neighbor in neighbors(cell, BOARD, ADJ):
+
+            if BOARD[neighbor[0]][neighbor[1]] == 0:
+                adjacency_list[i].append(qubit_of[neighbor])
+
+            elif BOARD[neighbor[0]][neighbor[1]] == -2:
+                adjacency_list[i].append(fixed_black[neighbor])
+
+    # Fixed black vertices
+    for cell, vertex in fixed_black.items():
+        adjacency_list[vertex] = []
+
+        for neighbor in neighbors(cell, BOARD, ADJ):
+
+            if BOARD[neighbor[0]][neighbor[1]] == 0:
+                adjacency_list[vertex].append(qubit_of[neighbor])
+
+            elif BOARD[neighbor[0]][neighbor[1]] == -2:
+                adjacency_list[vertex].append(fixed_black[neighbor])
+
+
+    # Starting vertices adjacent to each clue
+    seeds = {}
+
+    for clue in Q:
+        seeds[clue] = []
+
+        for neighbor in neighbors(clue, BOARD, ADJ):
+
+            if BOARD[neighbor[0]][neighbor[1]] == 0:
+                seeds[clue].append(qubit_of[neighbor])
+
+            elif BOARD[neighbor[0]][neighbor[1]] == -2:
+                seeds[clue].append(fixed_black[neighbor])
 
     paths_by_clue.clear()
 
@@ -281,7 +339,6 @@ def apply_squared_penalty(qc, C, nq, gamma, lmbda):
             qc.cp(theta, C[i], C[j])
 
 def build_cost_oracle(clue, gamma, lmbda, B, C, Q, paths_by_clue, workspaces):
-    paths = paths_by_clue[clue]
     count_gate = build_component_count(clue, B, C, paths_by_clue, workspaces)
 
     endpoint_registers = []
@@ -355,12 +412,11 @@ def build_QAOA_circuit(gammas, betas, lmbda, registers, Q, paths_by_clue):
 
     return qc
 
-
 def classical_component_count(clue, assignment, cells, paths_by_clue):
     reachable = set()
     for end_vertex, paths in paths_by_clue[clue].items():
         for path in paths:
-            if all(assignment[cells[v]] == 1 for v in path):
+            if all(isinstance(v, tuple) or assignment[cells[v]] == 1 for v in path):
                 reachable.add(end_vertex)
                 break
     return len(reachable)
@@ -416,85 +472,85 @@ test_boards = {
     "2x2 1" : (2,[
         [0, 2], 
         [0, -1]
-    ]),
+    ],{}),
     "2x2 2" : (2,[
         [0, 1], 
         [-1, -1]
-    ]),
+    ],{}),
     "2x2 3" : (2,[
         [0, 3], 
         [0, 0]
-    ]),
+    ],{}),
     "2x2 4" : (2,[
         [0, 1], 
         [0, 0]
-    ]),
+    ],{}),
     "2x2 5" : (2,[
         [-1, 1], 
         [0, 0]
-    ]),
+    ],{}),
     "2x2 6" : (2,[
         [0, 2], 
         [-1, 0]
-    ]),
+    ],{}),
     "3x3 1" : (3,[
         [5, 0, 0], 
         [0, 0, 2], 
         [0, 0, 3], 
-    ]),
+    ],{}),
     "3x3 2" : (3,[
         [5, 0, 0], 
         [0, -1, 2], 
         [0, 0, 3], 
-    ]),
+    ],{}),
     "4x4 1" : (4,[
         [4, -1, 2, 0], 
         [0, 0, -1, 0],
         [0, 0, -1, 2], 
         [4, 5, 0, 1], 
-    ]),
+    ],{}),
     "4x4 2" : (4,[
         [3, -1, 3, 0], 
         [0, -1, 0, 0],
         [0, 0, -1, 3], 
         [3, 4, 0, 1], 
-    ]),
+    ],{}),
     "4x4 3" : (4,[
         [3, 0, 3, 0], 
         [0, -1, 0, 0],
         [0, 0, -1, 3], 
         [3, 4, 0, 1], 
-    ]),
+    ],{}),
     "4x4 4" : (4,[
         [0, 0, 4, 0],
         [4, 0, 6, 1],
         [0, 7, 0, -1],
         [1, -1, 0, 0]
-    ]),
+    ],{}),
     "4x4 5" : (4,[
         [-1, 0, 0, 3], 
         [0, -1, -1, 0],
         [0, -1, -1, 0], 
         [4, 0, 0, 2], 
-    ]),
+    ],{}),
     "4x4 6" : (4,[
         [0, -1, 0, 0], 
         [4, 0, 2, 2],
         [0, 0, -1, -1], 
         [0, 5, 0, -1], 
-    ]),
+    ],{}),
     "4x4 7" : (4,[
         [0, 7, 0, 0], 
         [4, 3, 6, 0],
         [0, 0, -1, 0], 
         [0, -1, 0, 0], 
-    ]),
+    ],{}),
     "4x4 8" : (4,[
         [0, 5, 0, 0], 
         [1, 0, 0, 0],
         [-1, 1, -1, 4], 
         [0, 0, -1, 0], 
-    ])
+    ],{})
 
 
     # "5x5 1" : (5,[
@@ -572,13 +628,13 @@ test_boards = {
 }
 
 
-sampler = ibm.SamplerV2(mode=backend)
+# sampler = ibm.SamplerV2(mode=backend)
 # shots = 10**3 
 shots = 128
 
-# from qiskit_aer.primitives import SamplerV2 as AerSampler
+from qiskit_aer.primitives import SamplerV2 as AerSampler
 
-# sampler = AerSampler()
+sampler = AerSampler()
 
 
 def make_objective(run_counts, energy_of, shots, alpha, log, cells, qubit_of, Q, paths_by_clue):
@@ -701,29 +757,29 @@ def run_counts_batch(sampler, contexts, parameter_sets, shots):
             print(f"Job {job_number} FAILED: {job_id}")
             print("Exception:", repr(e))
 
-            print("\nIBM error message:")
-            try:
-                print(job.error_message())
-            except Exception as log_error:
-                print(log_error)
+            # print("\nIBM error message:")
+            # try:
+            #     print(job.error_message())
+            # except Exception as log_error:
+            #     print(log_error)
 
-            print("\nIBM job logs:")
-            try:
-                print(job.logs())
-            except Exception as log_error:
-                print(log_error)
+            # print("\nIBM job logs:")
+            # try:
+            #     print(job.logs())
+            # except Exception as log_error:
+            #     print(log_error)
 
-            print("\nJob metrics:")
-            try:
-                print(job.metrics())
-            except Exception as log_error:
-                print(log_error)
+            # print("\nJob metrics:")
+            # try:
+            #     print(job.metrics())
+            # except Exception as log_error:
+            #     print(log_error)
 
-            print("\nBackend properties:")
-            try:
-                print(job.properties())
-            except Exception as log_error:
-                print(log_error)
+            # print("\nBackend properties:")
+            # try:
+            #     print(job.properties())
+            # except Exception as log_error:
+            #     print(log_error)
 
             raise
 
@@ -834,7 +890,7 @@ def prepare_experiment(N, BOARD, ADJ, name, seed):
 
     lmbda = 2
     qc = build_QAOA_circuit(gam, bet, lmbda, registers, Q, paths_by_clue)
-    print("\tBuilt Circuit")
+    # print("\tBuilt Circuit")
     if (qc.num_qubits > backend.num_qubits):
         return {
                 "status": "Qubit Error",
@@ -846,7 +902,7 @@ def prepare_experiment(N, BOARD, ADJ, name, seed):
     try:
         isa = pm.run(qc)
         isa.global_phase = 0.0
-        print("\tTranspiled")
+        # print("\tTranspiled")
     except Exception as e:
         return {
             "status": "Transpilation Error",
@@ -876,6 +932,7 @@ def prepare_experiment(N, BOARD, ADJ, name, seed):
 
     ctx = {
         "name": name,
+        "qc" : qc,
         "isa": isa,
         "parameter_order" : list(gam) + list(bet),
         "x": x0.copy(),
@@ -898,9 +955,9 @@ def run_all_experiments(test_boards, on_hardware=True):
     seed_sequence = np.random.SeedSequence(0)
     seeds = seed_sequence.spawn(len(test_boards))
 
-    for (name, (N, BOARD)), seed in zip(test_boards.items(), seeds):
+    for (name, (N, BOARD, ADJ)), seed in zip(test_boards.items(), seeds):
         print(f"Preparing {name}...")
-        ctx, rng = prepare_experiment(N, BOARD, name, seed)
+        ctx, rng = prepare_experiment(N, BOARD, ADJ, name, seed)
         if isinstance(ctx, dict) and ctx.get("status") in ("Qubit Error", "Transpilation Error", "Measurement Register Error"):
             print(f"Skipping {name}: {ctx['status']}")
 
@@ -994,7 +1051,6 @@ def save_results(results, filename="qaoa_results.json"):
 from qiskit.circuit import ParameterExpression
 
 def is_vacuous(expr, trials=3):
-    """Expression claims free parameters but its value never changes."""
     if not isinstance(expr, ParameterExpression) or len(expr.parameters) == 0:
         return False
     vals = {round(float(expr.bind({p: np.random.uniform(0, 2*np.pi)
@@ -1002,20 +1058,72 @@ def is_vacuous(expr, trials=3):
             for _ in range(trials)}
     return len(vals) == 1
 
-if __name__ == "__main__":
-    results = run_all_experiments(test_boards)
-    save_results(results)
-    for name, values in results.items():
-        if values["status"] != "completed":
-            print("Status:", values["status"])
+import pathlib
+
+def build_adjacency_list(text):
+    adj = {}
+
+    for line in text:
+        if not line.strip():
             continue
 
-        print("Board name", name)
-        print("Initial Board:")
-        print_board(values["board"])
-        print("Final Board:")
-        print_board(decode_board(values["log"]["best_bits"], values["qubit_of"], values["board"]))
-        print("\n\n")
+        info = line.strip().split(':')
+
+        vertex = int(info[0].strip()) - 1
+
+        neighbors = [
+            int(v.strip()) - 1
+            for v in info[2].split(',')
+            if v.strip()
+        ]
+
+        adj[vertex] = neighbors
+
+    return adj
+
+def build_board(text):
+    vertex_count = int(text[-1].split(':')[0])
+    N = math.ceil(math.sqrt(vertex_count))
+    board = [[0 for col in range(N)] for row in range(N)]
+    for line in text:
+        info = line.split(':')
+        zero_index = int(info[0]) - 1
+        row = zero_index // N
+        col = zero_index - row * N
+        if (info[1] == 'w'):
+            board[row][col] = -1
+        elif (48 <= ord(info[1][0]) and ord(info[1][0]) <= 57):
+            board[row][col] = int(info[1])
+        elif (info[1] == 'b'):
+            board[row][col] = -2
+    return N, board
+
+
+def read_in_boards():
+    project = pathlib.Path("/Users/josephcolangelo/Desktop/School/QCOG/project/tests")
+    for item in project.iterdir():
+        with open(item) as f:
+            input_obj = f.read().split('\n')[:-1]
+            N, board = build_board(input_obj)
+            adj = build_adjacency_list(input_obj)
+            test_boards[item.stem] = (N, board, adj)
+
+# if __name__ == "__main__":
+#     read_in_boards()
+        
+    # results = run_all_experiments(test_boards)
+    # save_results(results)
+    # for name, values in results.items():
+    #     if values["status"] != "completed":
+    #         print("Status:", values["status"])
+    #         continue
+
+    #     print("Board name", name)
+    #     print("Initial Board:")
+    #     print_board(values["board"])
+    #     print("Final Board:")
+    #     print_board(decode_board(values["log"]["best_bits"], values["qubit_of"], values["board"]))
+    #     print("\n\n")
 
 def circuit_fingerprint(isa):
     ops = isa.count_ops()
@@ -1045,64 +1153,71 @@ def workspace_diagnostics(Q, paths_by_clue, workspaces_by_clue):
                 f"reach={len(w['reach'])}"
             )
 
-# if __name__ == "__main__":
-#     contexts = []
-#     rngs = []
-#     skipped = {}
+if __name__ == "__main__":
+    read_in_boards()
 
-#     seed_sequence = np.random.SeedSequence(0)
-#     seeds = seed_sequence.spawn(len(test_boards))
+    print("Board Name", "Qubit Count", "Gate Count", "Gate Count After Transpilation", "Circuit Depth", "Circuit Depth After Transpilation", sep=" "*15)
 
-#     for (name, (N, BOARD)), seed in zip(test_boards.items(), seeds):
-#         print(f"Preparing {name}...")
+    contexts = []
+    rngs = []
+    skipped = {}
 
-#         ctx, rng = prepare_experiment(N, BOARD, name, seed)
+    seed_sequence = np.random.SeedSequence(0)
+    seeds = seed_sequence.spawn(len(test_boards))
 
-#         if isinstance(ctx, dict) and "status" in ctx:
-#             skipped[name] = ctx
-#             print("Skipped:", ctx["status"])
-#             if ctx["status"] == "Qubit Error":
-#                 print("Required", ctx["required_qubits"], "but only", ctx["available_qubits"], "qubits available")
-#             continue
+    for (name, (N, BOARD, ADJ)), seed in zip(test_boards.items(), seeds):
+        # print(f"Preparing {name}...")
 
-#         contexts.append(ctx)
-#         rngs.append(rng)
+        # print_board(BOARD)
+        print(name + " "*(25 - len(name)), end="")
+          
+        ctx, rng = prepare_experiment(N, BOARD, ADJ, name, seed)
 
-#         print(
-#             f"Prepared {name}: "
-#             f"{ctx['num_qubits']} logical qubits, "
-#             f"{len(ctx['isa'].parameters)} parameters"
-#         )
+        print(ctx["qc"].num_qubits, " "*(25-len(str(ctx["qc"].num_qubits))), end="")
+        size = ctx["qc"].decompose(reps=2).size()
+        print(size, " "*(24 - len(str(size))), end="")
+        print(ctx["isa"].size(), " "*(44 - len(str(ctx["isa"].size()))), end="")
+        print(ctx["qc"].depth(), " "*(27 - len(str(ctx["qc"].depth()))), end="")
+        print(ctx["isa"].depth())
 
-#     for ctx in contexts:
-#         isa = ctx["isa"]
-#         n_gate = sum(is_vacuous(p) for inst in isa.data for p in inst.operation.params)
-#         print(ctx["name"], "vacuous gate params:", n_gate,
-#             "| vacuous global phase:", is_vacuous(isa.global_phase))
+        # if isinstance(ctx, dict) and "status" in ctx:
+        #     skipped[name] = ctx
+        #     print("Skipped:", ctx["status"])
+        #     if ctx["status"] == "Qubit Error":
+        #         print("Required", ctx["required_qubits"], "but only", ctx["available_qubits"], "qubits available")
+        #     continue
 
-#     print()
+        contexts.append(ctx)
+        rngs.append(rng)
 
-#     for ctx in contexts:
-#         isa = ctx["isa"]
-#         name = ctx["name"]
-#         print(name, circuit_fingerprint(isa))
+    #     print(
+    #         f"Prepared {name}: "
+    #         f"{ctx['num_qubits']} logical qubits, "
+    #         f"{len(ctx['isa'].parameters)} parameters"
+    #     )
+    # print()
 
-#     for ctx in contexts:
-#         gp = ctx["isa"].global_phase
-#         assert not isinstance(gp, ParameterExpression), ctx["name"]
+    # for ctx in contexts:
+    #     isa = ctx["isa"]
+    #     name = ctx["name"]
+    #     print(name, circuit_fingerprint(isa))
 
-#     results = run_all_experiments(test_boards)
-#     for name, values in results.items():
-#         if values["status"] != "completed":
-#             print("Status:", values["status"])
-#             continue
+    # for ctx in contexts:
+    #     gp = ctx["isa"].global_phase
+    #     assert not isinstance(gp, ParameterExpression), ctx["name"]
 
-#         print("Board name", name)
-#         print("Initial Board:")
-#         print_board(values["board"])
-#         print("Final Board:")
-#         print_board(decode_board(values["log"]["best_bits"], values["qubit_of"], values["board"]))
-#         print("\n\n")
+    # results = run_all_experiments(test_boards)
+    # for name, values in results.items():
+    #     if values["status"] != "completed":
+    #         print("Status:", values["status"])
+    #         continue
+
+    #     print("Board name", name)
+    #     print("Initial Board:")
+    #     print_board(values["board"])
+    #     print("Final Board:")
+    #     print_board(decode_board(values["log"]["best_bits"], values["qubit_of"], values["board"]))
+    #     print("\n\n")
 
 
 def physical_mapping_diagnostics(isa):
