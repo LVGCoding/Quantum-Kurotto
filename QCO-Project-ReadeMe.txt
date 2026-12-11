@@ -1,0 +1,36 @@
+﻿Quantum Kurotto Solver
+
+
+Viewer
+We have also included an interactive puzzle viewer where you can make your own tests and run or view solved boards. To use it, download the HTML file and run it in your browser. You can add nodes and edges, and right-click nodes to set them to black, white, or grey for an unknown node/cell.
+
+
+Board Format
+Our input and output files are in the following format, where each line has the data for each node/cell in the puzzle.
+<node_number>:<node_indicator>:<adjacency_list>:<viewer_metadata>:<optional_other_metadata>
+The node indicator is either an integer that is a clue, or ‘w’ for white, ‘b’ for black, or a ‘*’ for an unknown that needs to be solved.
+
+
+For example, the following is for a board that is 2x1 and has one island and one unknown.
+1:1:2:<viewer_metadata>:
+2:*:1:<viewer_metadata>:
+
+
+Classical Solver:
+To compile the solver on Aimos, first create the build path, then compile the cuda code as such.
+1. module load xl_r spectrum-mpi cuda
+2. nvcc -g -G -gencode arch=compute_70,code=sm_70 classical_kurotto_solver.cu -o kurotto_solver
+
+
+You can either run the solver on an individual board with…
+srun kurotto_solver <board_name>_input.txt <total_threads> <threads_per_block> <print_mode>
+
+
+Print_mode is 0 if you don’t want the solution board to be printed to the terminal and 1 if you do. Our tests ran with 8192 total threads on 256 threads per block. Solutions are also written to the output_boards directory as <board_name>_output.txt. You can run the solver on all of the boards by simply running the bash solver as, ./bash_solver.sh. The bash solver creates a results txt file in the solvers directory.
+
+
+***NOTE: Make sure the directory names are correct for running the classical solver***
+
+
+Quantum Solver:
+Note that the shots are tunable. We used 128 and got valid results.
